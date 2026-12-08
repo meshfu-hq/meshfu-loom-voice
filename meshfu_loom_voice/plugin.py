@@ -17,6 +17,8 @@ PLUGIN = {"id": "voice", "title": "Voice", "needs": ["LXST"], "panel": "voice.ht
 DEFAULTS = {"accept": "nobody", "profile": "auto"}
 ACCEPT = ("nobody", "favorites", "anyone")
 SLOW_BPS = 20000                         # slower than this somewhere on the way: Codec2
+SLOW_CONNECT_S, FAST_CONNECT_S = 30, 10  # how long a call's link may take to come up
+PATH_WAIT_S = 20                         # how long to wait for a way to the other phone before choosing
 
 
 class Voice:
@@ -131,14 +133,27 @@ class Voice:
                 if self.Profiles.profile_name(p) == choice:
                     return p
         dest = self.RNS.Destination.hash(identity, "lxmf", "delivery")
+        if not self.RNS.Transport.has_path(dest):                  # no way known yet: ask, and wait a little for it
+            self.RNS.Transport.request_path(dest)
+            t = time.time()
+            while not self.RNS.Transport.has_path(dest) and time.time() - t < PATH_WAIT_S:
+                time.sleep(0.5)
         try:
-            rate = self.engine.path_rate(dest, probe=False)
-        except Exception:
+            rate = self.engine.path_rate(dest, probe=False)         # the first hop, or an open link's measure
+            if self.RNS.Transport.hops_to(dest) > 1 and not (getattr(self.engine.router, "direct_links", {}) or {}).get(dest):
+                # further than one hop: the first hop says little (a fast link to a RadioHead may lead on to LoRa).
+                # Measure the whole way; when that cannot be done, the speed is not known.
+                rate = self.engine._probe_rate(dest)
+        except Exception as e:
+            self.loom.emit("log", {"level": "warning", "text": "voice: path rate not measured: %s" % e})
             rate = None
-        if rate is None:
-            iface = self.RNS.Transport.next_hop_interface(dest)
-            rate = getattr(iface, "bitrate", None)
-        return self.Profiles.BANDWIDTH_VERY_LOW if rate is not None and rate < SLOW_BPS else self.Profiles.DEFAULT_PROFILE
+        with self.lock:
+            self.state["path_bps"] = rate                              # what the choice was made on, for the page
+        # not measured: take the way as slow. Codec2 on a fast way costs only quality; Opus on LoRa breaks the call
+        slow = rate is None or rate < SLOW_BPS
+        # LXST gives a call's link 5 s to come up: too short over a few LoRa hops
+        self.tel.set_connect_timeout(SLOW_CONNECT_S if slow else FAST_CONNECT_S)
+        return self.Profiles.BANDWIDTH_VERY_LOW if slow else self.Profiles.DEFAULT_PROFILE
 
     def call(self, body: dict):
         """{"peer": a person's address}: calls their phone (the same identity's "lxst.telephony")."""
@@ -151,13 +166,14 @@ class Voice:
         if identity is None:
             self.RNS.Transport.request_path(bytes.fromhex(peer))
             raise self.engine.Error("This person's key is not known yet: wait for their announce, or add their address card.")
-        profile = self._profile_for(identity)
-        self._set("calling", identity, "calling")
-        with self.lock:
-            self.state["profile"] = self.Profiles.profile_name(profile)
+        self._set("calling", identity, "finding the way")
 
         def go():
             try:
+                profile = self._profile_for(identity)
+                with self.lock:
+                    self.state["profile"] = self.Profiles.profile_name(profile)
+                self._set("calling", identity, "calling")
                 self.tel.call(identity, profile=profile)
             except Exception as e:
                 self._set("idle", None, "could not call: %s" % e)
