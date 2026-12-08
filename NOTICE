@@ -1,0 +1,8 @@
+MeshFu Loom Voice
+
+Browser audio for LXST calls follows the approach of MeshChatX (https://github.com/quad4io/meshchatx, project code
+0BSD): pointing LXST Telephony's LineSource and LineSink at stand-ins that exchange PCM with the browser. The code
+here is written for Loom; MeshChatX's 0BSD license asks for no notice, this one is given as thanks.
+
+LXST (https://github.com/markqvist/LXST) is not included. It is used as an installed library, unchanged, under its
+own license (CC BY-NC-ND 4.0).

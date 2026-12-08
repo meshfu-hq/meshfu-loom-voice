@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meshfu-loom-voice"
+version = "0.1.0"
+description = "A MeshFu Loom plugin for LXST voice calls (Sideband, MeshChatX, Columba, rnphone), with the browser as microphone and speaker."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["meshfu-loom>=0.5", "numpy>=1.24"]
+
+[project.entry-points."meshfu_loom.plugins"]
+voice = "meshfu_loom_voice.plugin"
+
+[tool.setuptools]
+packages = ["meshfu_loom_voice"]
+
+[tool.setuptools.package-data]
+meshfu_loom_voice = ["*.html"]

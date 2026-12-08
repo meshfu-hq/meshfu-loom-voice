@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice</title>
+<style>
+  :root { --line:#d9dde3; --soft:#5b6472; --bg:#fff; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --line:#333a44; --soft:#9aa4b2; --bg:#16191e; } }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: .2em; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:.8em 1em; margin:0 0 1em; background:var(--bg); }
+  .soft { color:var(--soft); } .small { font-size:.85em; } .err { color:#c0392b; }
+  .row { display:flex; gap:.5em; align-items:center; flex-wrap:wrap; margin:.3em 0; } .grow { flex:1; }
+  input, select { font:inherit; padding:.3em .45em; border:1px solid var(--line); border-radius:6px; }
+  button { font:inherit; padding:.4em 1em; border:1px solid var(--line); border-radius:6px; background:none; cursor:pointer; }
+  .go { background:#1e8449; color:#fff; border-color:#1e8449; } .stop { background:#c0392b; color:#fff; border-color:#c0392b; }
+  #state { font-size:1.3em; font-weight:600; } .ringing { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity:.4; } }
+  meter { width:10em; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="row"><span id="state" class="grow">…</span><span id="prof" class="small soft"></span></div>
+  <div id="who" class="soft"></div>
+  <div class="row" id="incall" hidden><button class="go" id="answer">Answer</button><button class="stop" id="hangup">Hang up</button>
+    <label><input type="checkbox" id="mute"> mute my microphone</label><span class="small soft">microphone</span><meter id="lvl" min="0" max="1" value="0"></meter></div>
+  <p id="msg" class="small"></p>
+</div>
+<div class="card"><b>Call someone</b>
+  <div class="row"><select id="people" class="grow"><option value="">choose a person…</option></select>
+    <input id="addr" placeholder="or their address" maxlength="32" style="width:18em"><button class="go" id="call">Call</button></div>
+  <p class="small soft">The browser asks for the microphone at the first call. Browsers give it only to pages over https (or on this computer).</p>
+</div>
+<div class="card"><b>Settings</b>
+  <div class="row"><label>Who may call this node <select id="accept"><option value="nobody">nobody</option><option value="favorites">favourites</option><option value="anyone">anyone</option></select></label>
+    <label>Sound quality <select id="profile"></select></label></div>
+  <p class="small soft">"auto": Codec2 (a few hundred bytes a second) when the way to the other phone is a slow radio, Opus otherwise. While nobody may call, this phone is not announced. Phone address: <code id="phone"></code></p>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const BASE = "../plugins/voice/";
+const TOKEN = localStorage.getItem("loom-token") || "";
+async function api(method, path, body) {
+  const r = await fetch(BASE + path, { method, headers: Object.assign({ "Content-Type": "application/json" }, TOKEN ? { Authorization: "Bearer " + TOKEN } : {}), body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+
+// ---- audio: the browser is microphone and speaker; 16-bit mono PCM at 48 kHz both ways
+const WORKLET = `
+class Mic extends AudioWorkletProcessor { process(inputs) { const c = inputs[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } }
+class Speaker extends AudioWorkletProcessor {
+  constructor() { super(); this.q = []; this.cur = null; this.pos = 0; this.port.onmessage = (e) => { if (this.q.length < 40) this.q.push(e.data); }; }
+  process(_, outputs) { const out = outputs[0][0]; for (let i = 0; i < out.length; i++) {
+      if (!this.cur || this.pos >= this.cur.length) { this.cur = this.q.shift() || null; this.pos = 0; }
+      out[i] = this.cur ? this.cur[this.pos++] : 0; } return true; } }
+registerProcessor("mic", Mic); registerProcessor("speaker", Speaker);`;
+let ctx = null, ws = null, mic = null, speaker = null, stream = null, pending = [], pendingLen = 0;
+const FRAME = 960;                                            // 20 ms at 48 kHz per message
+async function startAudio() {
+  if (ctx) return;
+  ctx = new AudioContext({ sampleRate: 48000 });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+  speaker = new AudioWorkletNode(ctx, "speaker"); speaker.connect(ctx.destination);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const src = ctx.createMediaStreamSource(stream);
+    mic = new AudioWorkletNode(ctx, "mic"); src.connect(mic);
+    mic.port.onmessage = (e) => {
+      if ($("mute").checked || !ws || ws.readyState !== 1) return;
+      const f = e.data; let peak = 0; for (const v of f) peak = Math.max(peak, Math.abs(v)); $("lvl").value = peak;
+      pending.push(f); pendingLen += f.length;
+      if (pendingLen >= FRAME) {
+        const pcm = new Int16Array(pendingLen); let o = 0;
+        for (const b of pending) { for (const v of b) pcm[o++] = Math.max(-1, Math.min(1, v)) * 32767; }
+        pending = []; pendingLen = 0; ws.send(pcm.buffer);
+      }
+    };
+  } catch (e) { $("msg").innerHTML = '<span class="err">No microphone: ' + esc(e.message) + (location.protocol !== "https:" ? " (browsers allow it only over https)" : "") + "</span>"; }
+  const url = new URL(BASE + "audio", location.href); url.protocol = url.protocol === "https:" ? "wss:" : "ws:"; if (TOKEN) url.searchParams.set("token", TOKEN);
+  ws = new WebSocket(url); ws.binaryType = "arraybuffer";
+  ws.onmessage = (e) => { if (typeof e.data === "string") return; const s = new Int16Array(e.data); const f = new Float32Array(s.length); for (let i = 0; i < s.length; i++) f[i] = s[i] / 32768; speaker.port.postMessage(f, [f.buffer]); };
+  ws.onclose = () => { ws = null; };
+}
+function stopAudio() {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (ws) ws.close(); if (ctx) ctx.close();
+  ctx = ws = mic = speaker = stream = null; pending = []; pendingLen = 0; $("lvl").value = 0;
+}
+
+// ---- state
+const WORDS = { idle: "No call", ringing: "Incoming call", calling: "Calling…", "in call": "In a call" };
+function draw(s) {
+  $("state").textContent = WORDS[s.status] || s.status; $("state").className = s.status === "ringing" ? "ringing" : "";
+  $("who").innerHTML = s.peer ? `${esc(s.name || "")} <code class="small">${esc(s.peer)}</code>` : "";
+  $("prof").textContent = s.profile ? "quality: " + s.profile : "";
+  $("incall").hidden = s.status === "idle"; $("answer").hidden = s.status !== "ringing";
+  $("mute").checked = !!s.muted; if (s.text && s.status === "idle") $("msg").textContent = s.text;
+  $("accept").value = s.accept; $("phone").textContent = s.phone;
+  if (!$("profile").options.length) $("profile").innerHTML = s.profiles.map((p) => `<option>${esc(p)}</option>`).join("");
+  $("profile").value = s.profile_setting;
+  if (s.status === "idle") stopAudio();
+}
+async function refresh() { try { draw(await api("GET", "status")); } catch (e) { $("msg").innerHTML = '<span class="err">' + esc(e.message) + "</span>"; } }
+async function loadPeople() {
+  const r = await fetch("../peers", { headers: TOKEN ? { Authorization: "Bearer " + TOKEN } : {} }).then((x) => x.json()).catch(() => ({ peers: [] }));
+  $("people").innerHTML = '<option value="">choose a person…</option>' + (r.peers || []).map((p) => `<option value="${p.hash}">${p.favorite ? "★ " : ""}${esc(p.name || p.hash.slice(0, 8))}</option>`).join("");
+}
+$("call").onclick = async () => {
+  const peer = $("addr").value.trim().toLowerCase() || $("people").value; if (!peer) return;
+  $("msg").textContent = ""; await startAudio();
+  try { draw(await api("POST", "call", { peer })); } catch (e) { $("msg").innerHTML = '<span class="err">' + esc(e.message) + "</span>"; }
+};
+$("answer").onclick = async () => { await startAudio(); try { draw(await api("POST", "answer")); } catch (e) { $("msg").textContent = e.message; } };
+$("hangup").onclick = async () => { draw(await api("POST", "hangup")); };
+$("mute").onchange = async () => draw(await api("POST", "mute", { muted: $("mute").checked }));
+$("accept").onchange = async () => { if ($("accept").value !== "nobody" && !confirm("Let " + ($("accept").value === "anyone" ? "anyone" : "your favourites") + " call this node? Its phone is then announced on the network.")) { refresh(); return; } draw(await api("PUT", "settings", { accept: $("accept").value })); };
+$("profile").onchange = async () => draw(await api("PUT", "settings", { profile: $("profile").value }));
+refresh(); loadPeople(); setInterval(refresh, 1500);
+</script>
+</body>
+</html>

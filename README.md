@@ -1,0 +1,27 @@
+# MeshFu Loom Voice
+
+A plugin for [MeshFu Loom](https://github.com/arugulax/meshfu-loom): voice calls over Reticulum with Sideband,
+MeshChatX, Columba and `rnphone` users, through LXST. The browser is the microphone and speaker.
+
+## LXST is installed separately
+
+LXST, Reticulum's voice and streaming library, is licensed CC BY-NC-ND 4.0 (no derivatives, no commercial use
+without its author's permission). This package does not include it, change it or depend on it in its metadata.
+Install it yourself, beside Loom, if its license suits your use:
+
+    pip install lxst
+
+Without LXST the plugin says so and stays off.
+
+## Use
+
+Switch on "Voice" under Settings, Plugins, and restart. In the Voice tab:
+
+- **Who may call**: nobody (the start), favourites, or anyone. While nobody may call, the phone is not announced.
+  Calling out works either way.
+- **Call** a person by their address. The codec follows the way to them: Codec2 when it is slow (a LoRa radio),
+  Opus otherwise, unless a profile is chosen.
+- **Answer**, **hang up** and **mute** in the tab. The browser asks for the microphone; browsers give it only to
+  pages over https (or on this computer).
+
+Audio between browser and node: 16-bit mono PCM at 48 kHz over the WebSocket `/api/plugins/voice/audio?token=...`.
