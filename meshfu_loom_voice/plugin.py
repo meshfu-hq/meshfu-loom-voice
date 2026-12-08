@@ -11,11 +11,12 @@ import asyncio, json, os, threading, time
 from fastapi import WebSocket, WebSocketDisconnect
 
 from . import bridge
-from .rooms import Rooms
+from .rooms import HOST_DEFAULTS, Host, Rooms
+from .voicemail import DEFAULTS as VM_DEFAULTS, Voicemail
 
 PLUGIN = {"id": "voice", "title": "Voice", "needs": ["LXST"], "panel": "voice.html",
           "description": "Calls with Sideband, MeshChatX and Columba users (LXST). LXST is installed separately."}
-DEFAULTS = {"accept": "nobody", "profile": "auto"}
+DEFAULTS = {"accept": "nobody", "profile": "auto", "voicemail": dict(VM_DEFAULTS), "host": dict(HOST_DEFAULTS)}
 ACCEPT = ("nobody", "favorites", "anyone")
 SLOW_BPS = 20000                         # slower than this somewhere on the way: Codec2
 SLOW_CONNECT_S, FAST_CONNECT_S = 30, 10  # how long a call's link may take to come up
@@ -55,6 +56,31 @@ class Voice:
                                   ("/answer", self.answer, ["POST"]), ("/hangup", self.hangup, ["POST"]), ("/mute", self.mute, ["POST"])):
             r.add_api_route(path, fn, methods=methods)
         r.add_api_websocket_route("/audio", self.audio)
+        # voicemail (off at first)
+        self.vm = Voicemail(self, self.cfg["voicemail"])
+
+        def vm_view():
+            return {"settings": self.vm.cfg, "messages": self.vm.list(), "greeting": "recorded" if self.vm.has_greeting() else "tones"}
+
+        def vm_set(body: dict):
+            self.cfg["voicemail"] = self.vm.set(body)
+            self._save()
+            return vm_view()
+
+        def vm_audio(mid: str):
+            from fastapi.responses import FileResponse
+            return FileResponse(self.vm.audio(mid), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+        def vm_delete(mid: str):
+            return self.vm.delete(mid)
+
+        def vm_greeting(body: dict):
+            import base64
+            data = body.get("wav_b64")
+            return self.vm.set_greeting(base64.b64decode(data) if data else None)
+        for path, fn, methods in (("/voicemail", vm_view, ["GET"]), ("/voicemail/settings", vm_set, ["PUT"]), ("/voicemail/greeting", vm_greeting, ["PUT"]),
+                                  ("/voicemail/{mid}/audio", vm_audio, ["GET"]), ("/voicemail/{mid}", vm_delete, ["DELETE"])):
+            r.add_api_route(path, fn, methods=methods)
         # voice rooms (Partyline), when Partyline is installed
         self.rooms = R = Rooms(self)
 
@@ -82,6 +108,24 @@ class Voice:
                                   ("/rooms/leave", R.leave, ["POST"]), ("/rooms/move", move, ["POST"]), ("/rooms/talk", talk, ["POST"]),
                                   ("/rooms/mode", mode, ["PUT"]), ("/rooms/mute", mute, ["POST"]), ("/rooms/say", say, ["POST"])):
             r.add_api_route(path, fn, methods=methods)
+        # a voice room server run by this node (off at first)
+        self.host = Host(self, self.cfg["host"])
+        if self.host.cfg["on"]:
+            self.host.start()
+
+        def host_set(body: dict):
+            self.cfg["host"] = self.host.set(body)
+            self._save()
+            return self.host.status()
+        r.add_api_route("/rooms/host", self.host.status, methods=["GET"])
+        r.add_api_route("/rooms/host", host_set, methods=["PUT"])
+
+    def _save(self):
+        tmp = self.path + ".new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self.cfg, fh, indent=1)
+        os.replace(tmp, self.path)
 
     # ---- who may call ----------------------------------------------------------------------------------------------
     def _allowed(self):
@@ -130,6 +174,7 @@ class Voice:
 
     def _ringing(self, identity):
         self._set("ringing", identity, "incoming call")
+        self.vm.ringing(identity)
 
     def _established(self, identity):
         prof = None
@@ -142,6 +187,7 @@ class Voice:
         self._set("in call", identity)
 
     def _ended(self, identity, why):
+        self.vm.ended()
         self._set("idle", None, {"ended": "call ended", "busy": "the other phone is busy", "rejected": "call declined"}.get(why, why))
 
     # ---- API ------------------------------------------------------------------------------------------------------
@@ -211,6 +257,7 @@ class Voice:
         return self.status()
 
     def answer(self):
+        self.vm.cancel()                                             # answered in person: no voicemail
         ident = self.state.get("identity")
         if self.state["status"] != "ringing" or not ident:
             raise self.engine.Error("Nothing is ringing.")
@@ -220,6 +267,7 @@ class Voice:
         return self.status()
 
     def hangup(self):
+        self.vm.cancel()
         self.tel.hangup()
         self._set("idle", None, "you hung up")
         return self.status()
@@ -244,11 +292,7 @@ class Voice:
             c["profile"] = body["profile"]
         was = self.cfg["accept"]
         self.cfg = c
-        tmp = self.path + ".new"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(c, fh, indent=1)
-        os.replace(tmp, self.path)
+        self._save()
         self._apply_allowed()
         if was == "nobody" and c["accept"] != "nobody":
             self.tel.announce()                                      # now others can find this phone
@@ -287,8 +331,13 @@ class Voice:
 
     def stop(self):
         self.running = False
+        for part in ("rooms", "host"):
+            try:
+                getattr(self, part).stop()
+            except Exception:
+                pass
         try:
-            self.rooms.stop()
+            self.vm.cancel()
         except Exception:
             pass
         try:

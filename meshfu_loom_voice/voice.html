@@ -53,6 +53,20 @@
     <div id="roomlog" class="small soft"></div>
   </div>
 </div>
+<div class="card"><b>Voicemail</b>
+  <div class="row"><label><input type="checkbox" id="vmon"> Take messages when nobody answers</label>
+    <label>after <input id="vmafter" type="number" min="5" max="55" style="width:4em"> s</label><label>up to <input id="vmmax" type="number" min="10" max="300" style="width:4.5em"> s long</label></div>
+  <div class="row small"><span class="soft">Greeting: <span id="vmgreet"></span></span><input type="file" id="vmfile" accept=".wav,audio/wav"><button id="vmup">Use as greeting</button><button id="vmtones">Back to the tones</button></div>
+  <p class="small soft">A greeting is a WAV file of 16-bit mono sound at 48 kHz, up to 30 seconds. Messages are kept on this node only.</p>
+  <div id="vmlist"></div>
+</div>
+<div class="card"><b>Host a voice room server</b> <span class="small soft">(Partyline: anyone on the mesh can join; you join it from "Voice rooms" above)</span>
+  <div class="row"><label><input type="checkbox" id="hon"> Run a server</label><input id="hname" placeholder="server name" maxlength="32"><input id="hpass" type="password" placeholder="password (optional)" maxlength="64" autocomplete="off">
+    <label>announce every <input id="hann" type="number" min="0" max="1440" style="width:4.5em"> min</label></div>
+  <div id="hrooms"></div>
+  <div class="row"><button id="haddroom">Add a room</button><button class="go" id="hsave">Save</button><span id="hmsg" class="small soft"></span></div>
+  <div id="hstate" class="small"></div>
+</div>
 <div class="card"><b>Settings</b>
   <div class="row"><label>Who may call this node <select id="accept"><option value="nobody">nobody</option><option value="favorites">favourites</option><option value="anyone">anyone</option></select></label>
     <label>Sound quality <select id="profile"></select></label></div>
@@ -115,7 +129,7 @@ function stopAudio() {
 }
 
 // ---- state
-const WORDS = { idle: "No call", ringing: "Incoming call", calling: "Calling…", "in call": "In a call" };
+const WORDS = { idle: "No call", ringing: "Incoming call", calling: "Calling…", "in call": "In a call", voicemail: "Taking a message" };
 function draw(s) {
   $("state").textContent = WORDS[s.status] || s.status; $("state").className = s.status === "ringing" ? "ringing" : "";
   $("who").innerHTML = s.peer ? `${esc(s.name || "")} <code class="small">${esc(s.peer)}</code>` : "";
@@ -186,6 +200,47 @@ document.addEventListener("keydown", (e) => { if (e.code !== "Space" || e.repeat
 document.addEventListener("keyup", (e) => { if (e.code !== "Space" || !spaceDown) return; spaceDown = false;
   if (INROOM && ROOMMODE === "ptt") { $("pttbtn").classList.remove("on"); roomApi("POST", "talk", { down: false }); } else if (CALLPTT) { PTTHELD = false; $("callpttbtn").classList.remove("on"); } });
 
+
+// ---- voicemail
+async function vmLoad() {
+  let v; try { v = await api("GET", "voicemail"); } catch (e) { return; }
+  $("vmon").checked = v.settings.on; $("vmafter").value = v.settings.after_s; $("vmmax").value = v.settings.max_s;
+  $("vmgreet").textContent = v.greeting === "recorded" ? "your recording" : "two short tones";
+  $("vmlist").innerHTML = v.messages.length ? `<table><tr><th>When</th><th>From</th><th>Length</th><th></th></tr>${v.messages.map((m) => `<tr><td>${new Date(m.t * 1000).toLocaleString()}${m.heard ? "" : " <b>new</b>"}</td><td>${esc(m.name || "")} <code class="small">${esc((m.from || "").slice(0, 8))}</code></td><td>${m.seconds} s</td><td class="nowrap"><button data-play="${m.id}">Play</button> <button data-del="${m.id}">Delete</button></td></tr>`).join("")}</table>` : '<p class="small soft">No messages.</p>';
+  $("vmlist").querySelectorAll("[data-play]").forEach((b) => b.onclick = async () => {
+    const r = await fetch(BASE + "voicemail/" + b.dataset.play + "/audio", { headers: TOKEN ? { Authorization: "Bearer " + TOKEN } : {} });
+    if (!r.ok) return; const a = new Audio(URL.createObjectURL(await r.blob())); a.play(); setTimeout(vmLoad, 500); });
+  $("vmlist").querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => { if (confirm("Delete this message?")) { await api("DELETE", "voicemail/" + b.dataset.del); vmLoad(); } });
+}
+const vmSave = async () => { await api("PUT", "voicemail/settings", { on: $("vmon").checked, after_s: +$("vmafter").value, max_s: +$("vmmax").value }); vmLoad(); };
+$("vmon").onchange = vmSave; $("vmafter").onchange = vmSave; $("vmmax").onchange = vmSave;
+$("vmup").onclick = async () => { const f = $("vmfile").files[0]; if (!f) return; const b64 = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.readAsDataURL(f); });
+  try { await api("PUT", "voicemail/greeting", { wav_b64: b64 }); vmLoad(); } catch (e) { alert(e.message); } };
+$("vmtones").onclick = async () => { await api("PUT", "voicemail/greeting", { wav_b64: null }); vmLoad(); };
+
+// ---- hosting
+let HROOMS = [], HPROFILES = [];
+function hDraw() {
+  $("hrooms").innerHTML = HROOMS.map((r, i) => `<div class="row" data-i="${i}">Room <input data-k="name" value="${esc(r.name)}" maxlength="32" style="width:10em"> codec <select data-k="profile">${HPROFILES.map((p) => `<option ${p === r.profile ? "selected" : ""}>${p}</option>`).join("")}</select><button data-x="${i}">✕</button></div>`).join("");
+  $("hrooms").querySelectorAll("[data-k]").forEach((x) => x.oninput = x.onchange = () => { HROOMS[+x.closest("[data-i]").dataset.i][x.dataset.k] = x.value; });
+  $("hrooms").querySelectorAll("[data-x]").forEach((b) => b.onclick = () => { HROOMS.splice(+b.dataset.x, 1); hDraw(); });
+}
+async function hLoad() {
+  let h; try { h = await api("GET", "rooms/host"); } catch (e) { return; }
+  HPROFILES = h.profiles; HROOMS = h.settings.rooms.map((r) => ({ ...r }));
+  $("hon").checked = h.on; $("hname").value = h.settings.name; $("hann").value = h.settings.announce_every_min; $("hpass").placeholder = h.settings.password_set ? "(set; empty keeps it)" : "password (optional)";
+  hDraw();
+  $("hstate").innerHTML = h.running ? `Running at <code>${esc(h.address)}</code>: ${(h.rooms || []).map((r) => `${esc(r.name)} (${r.people.length ? r.people.map(esc).join(", ") : "empty"})`).join(" · ")}` : (h.error ? `<span class="err">${esc(h.error)}</span>` : '<span class="soft">Not running.</span>');
+}
+$("haddroom").onclick = () => { HROOMS.push({ name: "", profile: "opus-med" }); hDraw(); };
+$("hsave").onclick = async () => {
+  const body = { on: $("hon").checked, name: $("hname").value, announce_every_min: +$("hann").value, rooms: HROOMS };
+  if ($("hpass").value) body.password = $("hpass").value;
+  if (body.on && !confirm("Run a voice room server on this node? It is announced, and anyone who reaches this node can join it" + (body.password ? " with the password." : "."))) return;
+  try { await api("PUT", "rooms/host", body); $("hpass").value = ""; $("hmsg").textContent = "Saved."; } catch (e) { $("hmsg").textContent = e.message; }
+  hLoad();
+};
+vmLoad(); hLoad(); setInterval(hLoad, 5000);
 refresh(); loadPeople(); roomRefresh(); setInterval(refresh, 1500); setInterval(roomRefresh, 1500);
 </script>
 </body>

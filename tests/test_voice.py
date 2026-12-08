@@ -119,3 +119,80 @@ def test_a_partyline_room(net, tmp_path):
             srv.wait(10)
         except Exception:
             srv.kill()
+
+
+def test_voicemail(net):
+    a = net("Alpha", server=True, transport=True, plugins=["voice"])
+    b = net("Bravo", plugins=["voice"])
+    assert b.get("/api/plugins/voice/voicemail")["settings"]["on"] is False            # off at first
+    assert wait(lambda: a.knows(b) and b.knows(a))
+    b.http.put("/api/plugins/voice/settings", json={"accept": "anyone"}).raise_for_status()
+    b.http.put("/api/plugins/voice/voicemail/settings", json={"on": True, "after_s": 5, "max_s": 15}).raise_for_status()
+    a.post("/api/plugins/voice/call", {"peer": b.address})
+    assert wait(lambda: b.get("/api/plugins/voice/status")["status"] == "ringing", 60)
+    assert wait(lambda: b.get("/api/plugins/voice/status")["status"] == "voicemail", 20)     # nobody answered: voicemail did
+    assert wait(lambda: a.get("/api/plugins/voice/status")["status"] == "in call", 20)
+    base = lambda n: n.http.base_url.copy_with(scheme="ws", path="/api/plugins/voice/audio", query=b"token=" + n.token.encode())
+
+    async def leave_message():
+        heard = bytearray()
+        async with websockets.connect(str(base(a))) as ws:
+            async def listen():
+                try:
+                    while True:
+                        m = await asyncio.wait_for(ws.recv(), 10)
+                        if isinstance(m, bytes):
+                            heard.extend(m)
+                except Exception:
+                    pass
+            t = asyncio.create_task(listen())
+            await asyncio.sleep(2)                                    # the greeting
+            pcm = tone(4, 500)
+            for i in range(0, len(pcm), 1920):
+                await ws.send(pcm[i:i + 1920]); await asyncio.sleep(0.02)
+            await asyncio.sleep(1)
+            t.cancel()
+        return bytes(heard)
+    heard = asyncio.run(leave_message())
+    assert rms(heard) > 300, "Alpha did not hear the greeting (rms %.0f)" % rms(heard)
+    a.post("/api/plugins/voice/hangup")
+    msgs = wait(lambda: b.get("/api/plugins/voice/voicemail")["messages"], 30)
+    m = msgs[0]
+    assert m["from"] == a.address and m["name"] == "Alpha" and m["seconds"] >= 2 and m["heard"] is False
+    wav = b.http.get("/api/plugins/voice/voicemail/%s/audio" % m["id"])
+    assert wav.status_code == 200 and wav.content[:4] == b"RIFF" and rms(wav.content[44:]) > 1000
+    assert b.get("/api/plugins/voice/voicemail")["messages"][0]["heard"] is True
+    assert b.http.get("/api/plugins/voice/voicemail/../../settings/audio").status_code in (404, 400)
+    b.http.delete("/api/plugins/voice/voicemail/%s" % m["id"]).raise_for_status()
+    assert b.get("/api/plugins/voice/voicemail")["messages"] == []
+
+
+def test_hosting_a_voice_room_server(net):
+    pytest.importorskip("partyline")
+    a = net("Alpha", server=True, transport=True, plugins=["voice"])
+    b = net("Bravo", plugins=["voice"])
+    h = a.get("/api/plugins/voice/rooms/host")
+    assert h["on"] is False and h["running"] is False                                  # off at first
+    assert a.http.put("/api/plugins/voice/rooms/host", json={"rooms": [{"name": "X", "profile": "nope"}]}).status_code == 400
+    h = a.http.put("/api/plugins/voice/rooms/host", json={"on": True, "name": "Alpha net", "announce_every_min": 1,
+                                                          "rooms": [{"name": "Lobby", "profile": "opus-med"}, {"name": "Slow", "profile": "c2-1200"}]}).json()
+    assert h["running"] and len(h["address"]) == 32 and [r["name"] for r in h["rooms"]] == ["Lobby", "Slow"]
+    srv = wait(lambda: [s for s in b.get("/api/plugins/voice/rooms/servers")["servers"] if s["name"] == "Alpha net"], 90)
+    assert srv[0]["hash"] == h["address"]
+    b.post("/api/plugins/voice/rooms/connect", {"server": h["address"], "room": "Lobby"})
+    a.post("/api/plugins/voice/rooms/connect", {"server": h["address"], "room": "Lobby"})       # the host's own user joins too
+    ok = wait(lambda: sorted(a.get("/api/plugins/voice/rooms/host")["rooms"][0]["people"]) == ["Alpha", "Bravo"], 60)
+    if not ok:
+        import json as _j
+        print("HOST", _j.dumps(a.get("/api/plugins/voice/rooms/host").get("rooms")))
+        for n in (a, b):
+            st = n.get("/api/plugins/voice/rooms/status")
+            print(n.name, {k: st.get(k) for k in ("state", "room", "error", "server_name")}, [(p["name"], p["room"]) for p in st.get("people", [])])
+    assert ok
+    a.post("/api/plugins/voice/rooms/talk", {"down": True})
+    heard_a, heard_b = asyncio.run(talk(str(a.http.base_url.copy_with(scheme="ws", path="/api/plugins/voice/audio", query=b"token=" + a.token.encode())),
+                                        str(b.http.base_url.copy_with(scheme="ws", path="/api/plugins/voice/audio", query=b"token=" + b.token.encode()))))
+    a.post("/api/plugins/voice/rooms/talk", {"down": False})
+    assert rms(heard_b) > 1000, "Bravo heard rms %.0f" % rms(heard_b)
+    a.http.put("/api/plugins/voice/rooms/host", json={"on": False}).raise_for_status()
+    assert a.get("/api/plugins/voice/rooms/host")["running"] is False
