@@ -7,7 +7,7 @@ and LineSink in LXST's Telephony module are pointed at the two classes below. LX
 BrowserSource takes 16-bit mono PCM at 48 kHz from the browser (any chunk size), cuts it into frames of the call's
 frame time and hands them to the call's transmit mixer. BrowserSink gets the received audio and passes it on to every
 browser listening, as 16-bit mono PCM at 48 kHz."""
-import threading
+import threading, time
 
 import numpy as np
 
@@ -139,8 +139,15 @@ def make_classes():
         def enable_low_latency(self):
             self.low_latency = True
 
+        # A sound card takes sound only as fast as it plays it, and some senders (Partyline's playout) push as fast as
+        # they are let. So this sink keeps a clock: it takes frames while it is less than AHEAD_S ahead of real time.
+        AHEAD_S = 0.15
+
+        def _ahead(self):
+            return getattr(self, "_play_until", 0.0) - time.monotonic()
+
         def can_receive(self, from_source=None):
-            return True
+            return self._ahead() < self.AHEAD_S
 
         def handle_frame(self, frame, source=None):
             try:
@@ -149,8 +156,13 @@ def make_classes():
                     pcm = (np.clip(mono, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
                 else:
                     pcm = bytes(frame)
+                now = time.monotonic()
+                self._play_until = max(getattr(self, "_play_until", 0.0), now) + len(pcm) / 2 / SAMPLERATE
                 BRIDGE.frames_out += 1
                 BRIDGE.listeners.send(pcm)
+                ahead = self._play_until - now
+                if ahead > 2 * self.AHEAD_S:                     # a sender that does not ask first: hold it back
+                    time.sleep(ahead - self.AHEAD_S)
             except Exception:
                 pass
 

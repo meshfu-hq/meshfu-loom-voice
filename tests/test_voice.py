@@ -75,3 +75,47 @@ def test_a_call_carries_sound(net):
         asyncio.run(websockets.connect(str(base(a)).split("?")[0]).__aenter__())
     a.post("/api/plugins/voice/hangup")
     assert wait(lambda: b.get("/api/plugins/voice/status")["status"] == "idle", 30)
+
+
+def test_a_partyline_room(net, tmp_path):
+    """Two Loom nodes in a room of a real Partyline server (its own Reticulum, on the test network): one talks with
+    push to talk held, the other hears it; the server is found by its announce."""
+    import shutil, subprocess
+    pytest.importorskip("partyline")
+    server_bin = shutil.which("partyline-server") or os.path.join(os.path.dirname(sys.executable), "partyline-server")
+    a = net("Alpha", server=True, transport=True, plugins=["voice"])
+    b = net("Bravo", plugins=["voice"])
+    cfg = tmp_path / "pl-rns"
+    cfg.mkdir()
+    (cfg / "config").write_text("[reticulum]\n  enable_transport = No\n  share_instance = No\n[logging]\n  loglevel = 2\n[interfaces]\n"
+                                "  [[Hub]]\n    type = TCPClientInterface\n    enabled = yes\n    target_host = 127.0.0.1\n    target_port = %d\n" % net.hub_port)
+    srv = subprocess.Popen([server_bin, "--configdir", str(cfg), "--statedir", str(tmp_path / "pl-state"), "--name", "Test party",
+                            "--room", "Lobby:opus-med", "--announce-interval", "1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        assert a.get("/api/plugins/voice/rooms/status")["available"]
+        servers = wait(lambda: [s for s in b.get("/api/plugins/voice/rooms/servers")["servers"] if s["name"] == "Test party"], 90)
+        hub = servers[0]["hash"]
+        for n in (a, b):
+            n.post("/api/plugins/voice/rooms/connect", {"server": hub, "room": "Lobby"})
+        def in_lobby(n):
+            st = n.get("/api/plugins/voice/rooms/status")
+            lobby = [r for r in st.get("rooms", []) if r["name"] == "Lobby"]
+            return st.get("state") == "connected" and lobby and st.get("room") == lobby[0]["id"] and lobby[0]["people"] >= 2
+        assert wait(lambda: in_lobby(a) and in_lobby(b), 60), (a.get("/api/plugins/voice/rooms/status"), b.get("/api/plugins/voice/rooms/status"))
+        names = {p["name"] for p in a.get("/api/plugins/voice/rooms/status")["people"]}
+        assert {"Alpha", "Bravo"} <= names
+        a.post("/api/plugins/voice/rooms/talk", {"down": True})              # push to talk, held
+        base = lambda n: n.http.base_url.copy_with(scheme="ws", path="/api/plugins/voice/audio", query=b"token=" + n.token.encode())
+        heard_a, heard_b = asyncio.run(talk(str(base(a)), str(base(b))))
+        a.post("/api/plugins/voice/rooms/talk", {"down": False})
+        assert len(heard_b) > 48000 * 2 and rms(heard_b) > 1000, "Bravo heard %d bytes, rms %.0f" % (len(heard_b), rms(heard_b))
+        # while in a room no call can start, and leaving works
+        assert a.http.post("/api/plugins/voice/call", json={"peer": b.address}).status_code == 400
+        a.post("/api/plugins/voice/rooms/leave")
+        assert a.get("/api/plugins/voice/rooms/status")["state"] == "idle"
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(10)
+        except Exception:
+            srv.kill()

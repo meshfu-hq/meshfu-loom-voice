@@ -9,6 +9,7 @@
   @media (prefers-color-scheme: dark) { :root { --line:#333a44; --soft:#9aa4b2; --bg:#16191e; } }
   body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: .2em; }
   .card { border:1px solid var(--line); border-radius:8px; padding:.8em 1em; margin:0 0 1em; background:var(--bg); }
+  [hidden] { display:none !important; }
   .soft { color:var(--soft); } .small { font-size:.85em; } .err { color:#c0392b; }
   .row { display:flex; gap:.5em; align-items:center; flex-wrap:wrap; margin:.3em 0; } .grow { flex:1; }
   input, select { font:inherit; padding:.3em .45em; border:1px solid var(--line); border-radius:6px; }
@@ -16,6 +17,9 @@
   .go { background:#1e8449; color:#fff; border-color:#1e8449; } .stop { background:#c0392b; color:#fff; border-color:#c0392b; }
   #state { font-size:1.3em; font-weight:600; } .ringing { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity:.4; } }
   meter { width:10em; }
+  .ptt { font-size:1.2em; padding:.8em 2em; border-radius:40px; user-select:none; touch-action:none; }
+  .ptt.on { background:#c0392b; color:#fff; border-color:#c0392b; }
+  .talking { color:#1e8449; font-weight:600; } table { width:100%; border-collapse:collapse; font-size:.9em; } td, th { text-align:left; padding:.2em .4em; border-bottom:1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -23,13 +27,31 @@
   <div class="row"><span id="state" class="grow">…</span><span id="prof" class="small soft"></span></div>
   <div id="who" class="soft"></div>
   <div class="row" id="incall" hidden><button class="go" id="answer">Answer</button><button class="stop" id="hangup">Hang up</button>
-    <label><input type="checkbox" id="mute"> mute my microphone</label><span class="small soft">microphone</span><meter id="lvl" min="0" max="1" value="0"></meter></div>
+    <label><input type="checkbox" id="mute"> mute my microphone</label>
+    <label><input type="checkbox" id="callptt"> push to talk</label><button class="ptt" id="callpttbtn" hidden>Hold to talk</button><span class="small soft">microphone</span><meter id="lvl" min="0" max="1" value="0"></meter></div>
   <p id="msg" class="small"></p>
 </div>
 <div class="card"><b>Call someone</b>
   <div class="row"><select id="people" class="grow"><option value="">choose a person…</option></select>
     <input id="addr" placeholder="or their address" maxlength="32" style="width:18em"><button class="go" id="call">Call</button></div>
   <p class="small soft">The browser asks for the microphone at the first call. Browsers give it only to pages over https (or on this computer).</p>
+</div>
+<div class="card" id="roomscard"><b>Voice rooms</b> <span class="small soft">(Partyline servers: group voice, like a radio net)</span>
+  <p id="roomsmissing" class="small soft" hidden></p>
+  <div id="roomsoff">
+    <div class="row"><select id="servers" class="grow"><option value="">servers heard…</option></select><input id="srvaddr" placeholder="or the server's address" maxlength="32" style="width:16em">
+      <input id="srvroom" placeholder="room (optional)" style="width:9em"><button class="go" id="join">Join</button></div>
+  </div>
+  <div id="roomson" hidden>
+    <div class="row"><b id="srvname" class="grow"></b><select id="mode"><option value="ptt">push to talk</option><option value="vox">when I speak</option><option value="open">open microphone</option></select>
+      <label><input type="checkbox" id="rmute"> mute</label><button class="stop" id="leave">Leave</button></div>
+    <p id="motd" class="small soft"></p>
+    <div class="row"><button class="ptt" id="pttbtn">Hold to talk</button><span class="small soft">or hold the space bar</span><span id="tx" class="small"></span></div>
+    <table><thead><tr><th>Room</th><th>People</th><th></th></tr></thead><tbody id="rooms"></tbody></table>
+    <p class="small"><b>Here:</b> <span id="here"></span></p>
+    <div class="row"><input id="saytext" class="grow" placeholder="a text message to the room" maxlength="500"><button id="say">Send</button></div>
+    <div id="roomlog" class="small soft"></div>
+  </div>
 </div>
 <div class="card"><b>Settings</b>
   <div class="row"><label>Who may call this node <select id="accept"><option value="nobody">nobody</option><option value="favorites">favourites</option><option value="anyone">anyone</option></select></label>
@@ -58,6 +80,7 @@ class Speaker extends AudioWorkletProcessor {
       if (!this.cur || this.pos >= this.cur.length) { this.cur = this.q.shift() || null; this.pos = 0; }
       out[i] = this.cur ? this.cur[this.pos++] : 0; } return true; } }
 registerProcessor("mic", Mic); registerProcessor("speaker", Speaker);`;
+let CALLPTT = false, PTTHELD = false, INROOM = false;
 let ctx = null, ws = null, mic = null, speaker = null, stream = null, pending = [], pendingLen = 0;
 const FRAME = 960;                                            // 20 ms at 48 kHz per message
 async function startAudio() {
@@ -70,7 +93,7 @@ async function startAudio() {
     const src = ctx.createMediaStreamSource(stream);
     mic = new AudioWorkletNode(ctx, "mic"); src.connect(mic);
     mic.port.onmessage = (e) => {
-      if ($("mute").checked || !ws || ws.readyState !== 1) return;
+      if ($("mute").checked || !ws || ws.readyState !== 1 || (CALLPTT && !PTTHELD)) return;
       const f = e.data; let peak = 0; for (const v of f) peak = Math.max(peak, Math.abs(v)); $("lvl").value = peak;
       pending.push(f); pendingLen += f.length;
       if (pendingLen >= FRAME) {
@@ -102,7 +125,7 @@ function draw(s) {
   $("accept").value = s.accept; $("phone").textContent = s.phone;
   if (!$("profile").options.length) $("profile").innerHTML = s.profiles.map((p) => `<option>${esc(p)}</option>`).join("");
   $("profile").value = s.profile_setting;
-  if (s.status === "idle") stopAudio();
+  if (s.status === "idle" && !INROOM) stopAudio();
 }
 async function refresh() { try { draw(await api("GET", "status")); } catch (e) { $("msg").innerHTML = '<span class="err">' + esc(e.message) + "</span>"; } }
 async function loadPeople() {
@@ -119,7 +142,51 @@ $("hangup").onclick = async () => { draw(await api("POST", "hangup")); };
 $("mute").onchange = async () => draw(await api("POST", "mute", { muted: $("mute").checked }));
 $("accept").onchange = async () => { if ($("accept").value !== "nobody" && !confirm("Let " + ($("accept").value === "anyone" ? "anyone" : "your favourites") + " call this node? Its phone is then announced on the network.")) { refresh(); return; } draw(await api("PUT", "settings", { accept: $("accept").value })); };
 $("profile").onchange = async () => draw(await api("PUT", "settings", { profile: $("profile").value }));
-refresh(); loadPeople(); setInterval(refresh, 1500);
+// ---- push to talk in a call: the browser sends sound only while the button (or space) is held
+$("callptt").onchange = () => { CALLPTT = $("callptt").checked; $("callpttbtn").hidden = !CALLPTT; };
+const hold = (btn, down, up) => {
+  btn.onpointerdown = (e) => { e.preventDefault(); btn.classList.add("on"); down(); };
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) btn.addEventListener(ev, () => { if (btn.classList.contains("on")) { btn.classList.remove("on"); up(); } });
+};
+hold($("callpttbtn"), () => { PTTHELD = true; }, () => { PTTHELD = false; });
+
+// ---- voice rooms
+async function roomApi(method, path, body) { return api(method, "rooms/" + path, body); }
+let ROOMMODE = "ptt";
+async function roomRefresh() {
+  let st; try { st = await roomApi("GET", "status"); } catch (e) { return; }
+  if (!st.available) { $("roomsmissing").hidden = false; $("roomsmissing").textContent = st.why; $("roomsoff").hidden = true; $("roomson").hidden = true; return; }
+  INROOM = st.state && st.state !== "idle";
+  $("roomsoff").hidden = INROOM; $("roomson").hidden = !INROOM; ROOMMODE = st.mode; $("mode").value = st.mode;
+  $("pttbtn").hidden = st.mode !== "ptt";
+  if (!INROOM) { const { servers } = await roomApi("GET", "servers"); const cur = $("servers").value;
+    $("servers").innerHTML = '<option value="">servers heard…</option>' + servers.map((x) => `<option value="${x.hash}">${esc(x.name || x.hash.slice(0, 8))}${x.hops != null ? " · " + x.hops + " hops" : ""}${x.password ? " 🔒" : ""}</option>`).join(""); $("servers").value = cur; return; }
+  $("srvname").textContent = (st.server_name || st.server) + (st.state !== "connected" ? " (" + st.state + ")" : "");
+  $("motd").textContent = st.motd || ""; $("rmute").checked = !!st.muted;
+  $("tx").innerHTML = st.transmitting ? '<span class="talking">● on the air</span>' : "";
+  $("rooms").innerHTML = (st.rooms || []).map((r) => `<tr><td>${r.id === st.room ? "<b>" + esc(r.name) + "</b>" : esc(r.name)}${r.locked ? " 🔒" : ""}<div class="small soft">${esc(r.description || "")} ${esc(r.profile || "")}</div></td><td>${r.people}</td><td>${r.id === st.room ? "you are here" : `<button data-room="${esc(r.name)}">Go here</button>`}</td></tr>`).join("");
+  $("rooms").querySelectorAll("[data-room]").forEach((b) => b.onclick = async () => { try { await roomApi("POST", "move", { room: b.dataset.room }); } catch (e) { $("msg").textContent = e.message; } roomRefresh(); });
+  $("here").innerHTML = (st.people || []).filter((p) => p.room === st.room).map((p) => `<span class="${p.talking ? "talking" : ""}">${p.talking ? "🔊 " : ""}${esc(p.name)}${p.me ? " (you)" : ""}${p.muted ? " 🔇" : ""}</span>`).join(", ") || "nobody";
+  if (st.error) $("msg").textContent = st.error;
+}
+$("join").onclick = async () => {
+  const server = $("srvaddr").value.trim().toLowerCase() || $("servers").value; if (!server) return;
+  await startAudio();
+  try { await roomApi("POST", "connect", { server, room: $("srvroom").value.trim() || undefined }); } catch (e) { $("msg").textContent = e.message; }
+  roomRefresh();
+};
+$("leave").onclick = async () => { await roomApi("POST", "leave"); INROOM = false; stopAudio(); roomRefresh(); };
+$("mode").onchange = async () => { await roomApi("PUT", "mode", { mode: $("mode").value }); roomRefresh(); };
+$("rmute").onchange = async () => { await roomApi("POST", "mute", { muted: $("rmute").checked }); };
+$("say").onclick = async () => { const t = $("saytext").value.trim(); if (!t) return; await roomApi("POST", "say", { text: t }); $("saytext").value = ""; };
+hold($("pttbtn"), () => roomApi("POST", "talk", { down: true }), () => roomApi("POST", "talk", { down: false }));
+let spaceDown = false;
+document.addEventListener("keydown", (e) => { if (e.code !== "Space" || e.repeat || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  e.preventDefault(); spaceDown = true; if (INROOM && ROOMMODE === "ptt") { $("pttbtn").classList.add("on"); roomApi("POST", "talk", { down: true }); } else if (CALLPTT) { PTTHELD = true; $("callpttbtn").classList.add("on"); } });
+document.addEventListener("keyup", (e) => { if (e.code !== "Space" || !spaceDown) return; spaceDown = false;
+  if (INROOM && ROOMMODE === "ptt") { $("pttbtn").classList.remove("on"); roomApi("POST", "talk", { down: false }); } else if (CALLPTT) { PTTHELD = false; $("callpttbtn").classList.remove("on"); } });
+
+refresh(); loadPeople(); roomRefresh(); setInterval(refresh, 1500); setInterval(roomRefresh, 1500);
 </script>
 </body>
 </html>

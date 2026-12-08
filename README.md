@@ -24,4 +24,11 @@ Switch on "Voice" under Settings, Plugins, and restart. In the Voice tab:
 - **Answer**, **hang up** and **mute** in the tab. The browser asks for the microphone; browsers give it only to
   pages over https (or on this computer).
 
+## Voice rooms (Partyline)
+
+With Partyline installed beside Loom (`pip install partyline`, public domain), the Voice tab also joins Partyline
+servers: group voice rooms, like a radio net. Servers are found by their announces or joined by address. Push to talk
+is the start (hold the button or the space bar); "when I speak" and "open microphone" are the other modes. Partyline
+needs a link of more than about 6 kbit/s, so not a slow LoRa setting.
+
 Audio between browser and node: 16-bit mono PCM at 48 kHz over the WebSocket `/api/plugins/voice/audio?token=...`.

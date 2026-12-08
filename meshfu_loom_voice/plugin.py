@@ -11,6 +11,7 @@ import asyncio, json, os, threading, time
 from fastapi import WebSocket, WebSocketDisconnect
 
 from . import bridge
+from .rooms import Rooms
 
 PLUGIN = {"id": "voice", "title": "Voice", "needs": ["LXST"], "panel": "voice.html",
           "description": "Calls with Sideband, MeshChatX and Columba users (LXST). LXST is installed separately."}
@@ -54,6 +55,33 @@ class Voice:
                                   ("/answer", self.answer, ["POST"]), ("/hangup", self.hangup, ["POST"]), ("/mute", self.mute, ["POST"])):
             r.add_api_route(path, fn, methods=methods)
         r.add_api_websocket_route("/audio", self.audio)
+        # voice rooms (Partyline), when Partyline is installed
+        self.rooms = R = Rooms(self)
+
+        def servers():
+            return {"servers": R.list_servers()}
+
+        def connect(body: dict):
+            return R.connect(body.get("server"), body.get("room"), body.get("password"), body.get("server_password"), body.get("mode"))
+
+        def move(body: dict):
+            return R.move(body.get("room"), body.get("password"))
+
+        def talk(body: dict):
+            return R.talk(body.get("down"))
+
+        def mode(body: dict):
+            return R.set_mode(body.get("mode"))
+
+        def mute(body: dict):
+            return R.mute(body.get("muted", True))
+
+        def say(body: dict):
+            return R.say(body.get("text"))
+        for path, fn, methods in (("/rooms/status", R.status, ["GET"]), ("/rooms/servers", servers, ["GET"]), ("/rooms/connect", connect, ["POST"]),
+                                  ("/rooms/leave", R.leave, ["POST"]), ("/rooms/move", move, ["POST"]), ("/rooms/talk", talk, ["POST"]),
+                                  ("/rooms/mode", mode, ["PUT"]), ("/rooms/mute", mute, ["POST"]), ("/rooms/say", say, ["POST"])):
+            r.add_api_route(path, fn, methods=methods)
 
     # ---- who may call ----------------------------------------------------------------------------------------------
     def _allowed(self):
@@ -162,6 +190,8 @@ class Voice:
             raise self.engine.Error("Give the person's address (32 hex digits).")
         if self.state["status"] != "idle":
             raise self.engine.Error("There is a call already.")
+        if getattr(self, "rooms", None) and self.rooms.client is not None:
+            raise self.engine.Error("Leave the voice room first: one conversation at a time.")
         identity = self.RNS.Identity.recall(bytes.fromhex(peer))
         if identity is None:
             self.RNS.Transport.request_path(bytes.fromhex(peer))
@@ -257,6 +287,10 @@ class Voice:
 
     def stop(self):
         self.running = False
+        try:
+            self.rooms.stop()
+        except Exception:
+            pass
         try:
             self.tel.hangup()
             self.tel.teardown()

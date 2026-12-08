@@ -6,3 +6,6 @@ here is written for Loom; MeshChatX's 0BSD license asks for no notice, this one 
 
 LXST (https://github.com/markqvist/LXST) is not included. It is used as an installed library, unchanged, under its
 own license (CC BY-NC-ND 4.0).
+
+Voice rooms speak Partyline's protocol through the Partyline package itself (https://github.com/RFnexus/partyline,
+Unlicense), installed separately; its client's sound is pointed at the same browser stand-ins.
