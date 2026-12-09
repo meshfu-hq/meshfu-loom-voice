@@ -14,7 +14,7 @@ from . import bridge
 from .rooms import HOST_DEFAULTS, Host, Rooms
 from .voicemail import DEFAULTS as VM_DEFAULTS, Voicemail
 
-PLUGIN = {"id": "voice", "title": "Voice", "needs": ["LXST"], "panel": "voice.html",
+PLUGIN = {"requires": ["identity:use", "messages:read", "settings:read", "network:raw"], "id": "voice", "title": "Voice", "needs": ["LXST"], "panel": "voice.html",
           "description": "Calls with Sideband, MeshChatX and Columba users (LXST). LXST is installed separately."}
 DEFAULTS = {"accept": "nobody", "profile": "auto", "voicemail": dict(VM_DEFAULTS), "host": dict(HOST_DEFAULTS)}
 ACCEPT = ("nobody", "favorites", "anyone")
