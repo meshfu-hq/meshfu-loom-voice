@@ -18,7 +18,8 @@ Install it yourself, beside Loom, if its license suits your use:
 
     pip install lxst
 
-Without LXST the plugin says so and stays off.
+In MeshFu, an administrator gets it with one press: Plugins, Parts to get, LXST (its license is shown first; the
+tested version is downloaded from PyPI and checked). Without LXST the plugin says so and stays off.
 
 ## Use
 

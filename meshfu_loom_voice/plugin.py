@@ -29,7 +29,7 @@ class Voice:
             import LXST                                                  # noqa: F401
             from LXST.Primitives.Telephony import Profiles, Telephone
         except ImportError:
-            raise RuntimeError("LXST is not installed. Install it beside MeshFu Loom (pip install lxst), then restart.")
+            raise RuntimeError("LXST isn't installed. In MeshFu, get it under Plugins, Parts to get. Without MeshFu, install it beside Loom (pip install lxst) and restart.")
         self.loom, self.engine, self.RNS = loom, loom.engine, loom.RNS
         self.Profiles, self.Telephone = Profiles, Telephone
         self.path = os.path.join(loom.data_dir, "settings.json")
