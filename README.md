@@ -3,6 +3,13 @@
 A plugin for [MeshFu Loom](https://github.com/arugulax/meshfu-loom): voice calls over Reticulum with Sideband,
 MeshChatX, Columba and `rnphone` users, through LXST. The browser is the microphone and speaker.
 
+## Install
+
+Version 0.98, a testing preview released with MeshFu 0.98. Install [MeshFu Loom](https://github.com/arugulax/meshfu-loom)
+first, then this plugin from its release on GitHub (neither is on PyPI yet):
+
+    pip install https://github.com/arugulax/meshfu-loom-voice/releases/download/v0.98.0/meshfu_loom_voice-0.98.0-py3-none-any.whl
+
 ## LXST is installed separately
 
 LXST, Reticulum's voice and streaming library, is licensed CC BY-NC-ND 4.0 (no derivatives, no commercial use
