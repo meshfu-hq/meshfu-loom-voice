@@ -5,10 +5,10 @@ MeshChatX, Columba and `rnphone` users, through LXST. The browser is the microph
 
 ## Install
 
-Version 0.98, a testing preview released with MeshFu 0.98. Install [MeshFu Loom](https://github.com/meshfu-hq/meshfu-loom)
+Version 0.99, a testing preview released with MeshFu 0.99. Install [MeshFu Loom](https://github.com/meshfu-hq/meshfu-loom)
 first, then this plugin from its release on GitHub (neither is on PyPI yet):
 
-    pip install https://github.com/meshfu-hq/meshfu-loom-voice/releases/download/v0.98.0/meshfu_loom_voice-0.98.0-py3-none-any.whl
+    pip install https://github.com/meshfu-hq/meshfu-loom-voice/releases/download/v0.99.0/meshfu_loom_voice-0.99.0-py3-none-any.whl
 
 ## LXST is installed separately
 
